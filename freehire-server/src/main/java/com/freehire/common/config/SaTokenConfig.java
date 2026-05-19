@@ -35,8 +35,9 @@ public class SaTokenConfig implements WebMvcConfigurer {
                             // 公开招聘页面
                             "/public/**",
                             "/careers/**",
-                            // 文件访问（简历下载等）
-                            "/files/**",
+                            // 公开文件访问（公司资源等）
+                            "/files/public/**",
+                            "/files/company/**",
                             // API文档
                             "/doc.html",
                             "/v3/api-docs/**",

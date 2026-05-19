@@ -32,7 +32,7 @@ public class LocalFileStorageService implements FileStorageService {
 
     public LocalFileStorageService(FileStorageProperties.LocalConfig config) {
         this.config = config;
-        this.basePath = Paths.get(config.getBasePath());
+        this.basePath = Paths.get(config.getBasePath()).toAbsolutePath().normalize();
         initStorage();
     }
 
@@ -57,10 +57,10 @@ public class LocalFileStorageService implements FileStorageService {
             String originalFilename = file.getOriginalFilename();
             String extension = getFileExtension(originalFilename);
             String datePath = LocalDate.now().format(DATE_FORMATTER);
-            String newFileName = UUID.randomUUID().toString().replace("-", "") + "." + extension;
+            String newFileName = buildStoredFileName(extension);
             String relativePath = folder + "/" + datePath + "/" + newFileName;
 
-            Path targetPath = basePath.resolve(relativePath);
+            Path targetPath = resolveStoragePath(relativePath, ResultCode.FILE_UPLOAD_ERROR);
             Files.createDirectories(targetPath.getParent());
             Files.copy(file.getInputStream(), targetPath, StandardCopyOption.REPLACE_EXISTING);
 
@@ -77,10 +77,10 @@ public class LocalFileStorageService implements FileStorageService {
         try {
             String extension = getFileExtension(fileName);
             String datePath = LocalDate.now().format(DATE_FORMATTER);
-            String newFileName = UUID.randomUUID().toString().replace("-", "") + "." + extension;
+            String newFileName = buildStoredFileName(extension);
             String relativePath = folder + "/" + datePath + "/" + newFileName;
 
-            Path targetPath = basePath.resolve(relativePath);
+            Path targetPath = resolveStoragePath(relativePath, ResultCode.FILE_UPLOAD_ERROR);
             Files.createDirectories(targetPath.getParent());
             Files.copy(inputStream, targetPath, StandardCopyOption.REPLACE_EXISTING);
 
@@ -95,12 +95,12 @@ public class LocalFileStorageService implements FileStorageService {
     @Override
     public InputStream download(String path) {
         try {
-            Path filePath = basePath.resolve(path);
-            if (!Files.exists(filePath)) {
+            Path filePath = resolveStoragePath(path, ResultCode.FILE_NOT_FOUND);
+            if (!Files.exists(filePath) || !Files.isRegularFile(filePath)) {
                 throw new BusinessException(ResultCode.FILE_NOT_FOUND);
             }
-            return new FileInputStream(filePath.toFile());
-        } catch (FileNotFoundException e) {
+            return Files.newInputStream(filePath);
+        } catch (IOException e) {
             log.error("文件不存在: {}", path);
             throw new BusinessException(ResultCode.FILE_NOT_FOUND);
         }
@@ -109,7 +109,7 @@ public class LocalFileStorageService implements FileStorageService {
     @Override
     public void delete(String path) {
         try {
-            Path filePath = basePath.resolve(path);
+            Path filePath = resolveStoragePath(path, ResultCode.FILE_NOT_FOUND);
             if (Files.exists(filePath)) {
                 Files.delete(filePath);
                 log.info("文件删除成功: {}", path);
@@ -122,13 +122,13 @@ public class LocalFileStorageService implements FileStorageService {
     @Override
     public String getUrl(String path) {
         // 返回相对URL，由Controller处理实际访问
-        return config.getUrlPrefix() + "/" + path;
+        return config.getUrlPrefix() + "/" + normalizeRelativePath(path, ResultCode.FILE_NOT_FOUND);
     }
 
     @Override
     public boolean exists(String path) {
-        Path filePath = basePath.resolve(path);
-        return Files.exists(filePath);
+        Path filePath = resolveStoragePath(path, ResultCode.FILE_NOT_FOUND);
+        return Files.exists(filePath) && Files.isRegularFile(filePath);
     }
 
     @Override
@@ -150,7 +150,46 @@ public class LocalFileStorageService implements FileStorageService {
      * 获取文件的完整路径（用于直接访问）
      */
     public Path getFullPath(String relativePath) {
-        return basePath.resolve(relativePath);
+        return resolveStoragePath(relativePath, ResultCode.FILE_NOT_FOUND);
+    }
+
+    private String buildStoredFileName(String extension) {
+        String name = UUID.randomUUID().toString().replace("-", "");
+        return extension.isEmpty() ? name : name + "." + extension;
+    }
+
+    private Path resolveStoragePath(String relativePath, ResultCode resultCode) {
+        String normalizedPath = normalizeRelativePath(relativePath, resultCode);
+        Path targetPath = basePath.resolve(normalizedPath).normalize();
+        if (!targetPath.startsWith(basePath)) {
+            throw new BusinessException(resultCode, "非法文件路径");
+        }
+        return targetPath;
+    }
+
+    private String normalizeRelativePath(String relativePath, ResultCode resultCode) {
+        if (relativePath == null || relativePath.trim().isEmpty()) {
+            throw new BusinessException(resultCode, "非法文件路径");
+        }
+        if (relativePath.indexOf('\\') >= 0 || relativePath.indexOf('\0') >= 0) {
+            throw new BusinessException(resultCode, "非法文件路径");
+        }
+
+        String normalizedPath = relativePath.trim();
+        if (normalizedPath.startsWith("/") || normalizedPath.contains("//") || normalizedPath.contains(":")) {
+            throw new BusinessException(resultCode, "非法文件路径");
+        }
+
+        for (String segment : normalizedPath.split("/")) {
+            if (segment.isBlank() || ".".equals(segment) || "..".equals(segment)) {
+                throw new BusinessException(resultCode, "非法文件路径");
+            }
+        }
+
+        if (Paths.get(normalizedPath).isAbsolute()) {
+            throw new BusinessException(resultCode, "非法文件路径");
+        }
+        return normalizedPath;
     }
 }
 
